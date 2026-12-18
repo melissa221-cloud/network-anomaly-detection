@@ -2,193 +2,74 @@
 
 A supervised machine learning project for classifying network traffic as **normal** or **attack** using the **NSL-KDD** intrusion detection dataset.
 
-The project covers the complete workflow from exploratory data analysis and preprocessing to model training, evaluation, feature importance, and error analysis.
+The project covers the complete workflow: exploratory data analysis, leakage-free preprocessing, models implemented both with scikit-learn/XGBoost and **from scratch** (logistic regression and a neural network), evaluation on the official KDDTest+ set with unseen attacks, threshold tuning for detection, and a reusable scoring pipeline.
 
 ## Project Overview
 
-The goal is to build and compare machine learning models that can distinguish legitimate network connections from malicious traffic.
+The goal is to build models that distinguish legitimate network connections from malicious traffic and package them into a detector that can score new connections.
 
 ### Models
 
-- Logistic Regression — baseline model
-- Random Forest — tree-based ensemble model
-- XGBoost — gradient boosting model
+- Logistic Regression — baseline, implemented with scikit-learn and from scratch
+- Random Forest — tree-based ensemble
+- XGBoost — gradient boosting
+- Neural Network — one hidden ReLU layer, implemented from scratch with NumPy
 
 ### Main tasks
 
 - Explore and understand the NSL-KDD dataset
-- Convert the original multi-class target into a binary target
-- Encode categorical features using one-hot encoding
-- Prepare train/test datasets with stratification
-- Standardize features for Logistic Regression
-- Train and compare three machine learning models
-- Evaluate predictions using Accuracy, Precision, Recall, and F1-score
-- Analyze false positives and false negatives
-- Identify important features using XGBoost
+- Convert the multi-class target into a binary target (`attack_flag`)
+- Exclude `difficulty_level` (dataset metadata, not a traffic measurement) to avoid data leakage
+- One-hot encode categorical features using training-only levels
+- Standardize numeric features only (trees use unscaled data)
+- Train and compare models
+- Complete the from-scratch logistic regression and neural network training loops
+- Tune the detection threshold for recall-first operation (F2)
+- Evaluate on the official KDDTest+ file, including attacks never seen in training
+- Analyze false positives, false negatives, and detection rate per attack type
+- Provide a command-line pipeline to train, save, load, and score detectors
 
 ## Dataset
 
 - **Dataset:** NSL-KDD
-- **File used:** `KDDTrain+.txt`
-- **Size:** 125,973 rows × 43 columns
+- **Files used:** `KDDTrain+.txt` (125,973 rows) and `KDDTest+.txt` (22,544 rows)
 - **Features:** 41 traffic features + `label` + `difficulty_level`
-- **Target:** `attack_flag`
-  - `0` = normal
-  - `1` = attack
+- **Target:** `attack_flag` (`0` = normal, `1` = attack)
 
-The original `label` contains `normal` and multiple attack types. For this project, it is converted into a binary classification target.
-
-Class distribution in the training file:
+Training class distribution:
 
 - **67,343 normal connections**
 - **58,630 attack connections**
 
-The dataset is therefore reasonably balanced, so no heavy class resampling was required.
+KDDTest+ contains **17 attack labels that never appear in KDDTrain+** (for example `apache2`, `mailbomb`, `processtable`, `snmpgetattack`, `snmpguess`, `worm`). It is therefore a much harder and more realistic test than a random holdout of the training file.
 
-> The raw dataset and generated CSV files are intentionally excluded from the repository through `.gitignore`. Download the dataset from the official source to reproduce the project.
+> The raw dataset and generated files (`*.csv`, `artifacts/`, `*.pkl`) are excluded from the repository through `.gitignore`. Download NSL-KDD from the [official source](https://www.unb.ca/cic/datasets/nsl.html) and place these files in `NSLKDDdataset/`:
+
+```text
+NSLKDDdataset/
+├── KDDTrain+.txt
+└── KDDTest+.txt
+```
 
 ## Project Structure
 
-```
+```text
 network-anomaly-detection/
-├── 01_exploration.ipynb   # EDA, preprocessing, modeling and evaluation
+├── 01_exploration.ipynb          # EDA, preprocessing, LR / RF / XGBoost
+├── 02_from_scratch.ipynb         # Logistic regression + neural network from scratch
+├── 03_detection_pipeline.ipynb   # Detector on KDDTest+, threshold trade-off, unseen attacks
+├── src/
+│   ├── nslkdd.py                 # Loading, leakage-free preprocessing, feature engineering
+│   ├── scratch.py                # Vectorized logistic regression and neural network
+│   ├── evaluate.py               # Detection metrics and threshold selection
+│   └── detection.py              # Detector class + train/score/benchmark CLI
+├── tests/
+│   └── test_pipeline.py          # Synthetic end-to-end tests (no dataset needed)
+├── requirements.txt
+├── conftest.py
 ├── README.md
 └── .gitignore
 ```
-
-## Methodology
-
-### 1. Data preparation
-
-The notebook keeps two DataFrames with different purposes:
-
-| | `df` | `df_clean` |
-|---|---|---|
-| Purpose | Exploration and visualization | Machine learning |
-| Original categorical columns | Kept | One-hot encoded |
-| `label` | Available for exploration | Removed from modeling data |
-| Modeling | No | Yes |
-
-The categorical features:
-
-- `protocol_type`
-- `service`
-- `flag`
-
-are encoded with **one-hot encoding** using `pd.get_dummies()`.
-
-One-hot encoding is preferred here because the categories do not have a natural numerical order. For example, assigning `tcp = 0`, `udp = 1`, and `icmp = 2` could incorrectly suggest an ordinal relationship.
-
-The encoded dataset contains **123 columns**.
-
-No missing values or duplicate rows were found during the initial exploration.
-
-### 2. Exploratory Data Analysis
-
-The notebook includes:
-
-- Dataset dimensions and structure
-- Missing-value analysis
-- Duplicate analysis
-- Class distribution
-- Correlation analysis
-- Feature distribution analysis
-
-The most correlated numeric feature with `attack_flag` was:
-
-`dst_host_srv_serror_rate`
-
-The boxplot showed that normal traffic is generally concentrated near zero, while attack traffic has a wider distribution.
-
-> Correlation is used here as an exploratory tool. It does not mean that this feature is automatically the most important feature for the final machine learning model.
-
-### 3. Train/Test Split
-
-The data is divided using an **80/20 stratified split**:
-
-- 80% training
-- 20% testing
-
-`stratify=y` is used to preserve the class distribution in both sets.
-
-A fixed `random_state=42` is used for reproducibility.
-
-### 4. Feature Scaling
-
-`StandardScaler` is applied to the training data and then used to transform the test data.
-
-The scaled data is used for **Logistic Regression**.
-
-Tree-based models such as Random Forest and XGBoost are trained on the original numeric feature values and do not require standardization.
-
-### 5. Model Training and Evaluation
-
-Three models are compared using the same test set.
-
-| Model | Accuracy | F1-score | Precision | Recall |
-|---|---:|---:|---:|---:|
-| Logistic Regression | 0.99 | 0.99 | 0.99 | 0.99 |
-| Random Forest | TBD | TBD | TBD | TBD |
-| XGBoost | TBD | TBD | TBD | TBD |
-
-The evaluation uses:
-
-- **Accuracy** — overall proportion of correct predictions
-- **Precision** — proportion of predicted attacks that are actually attacks
-- **Recall** — proportion of real attacks that are detected
-- **F1-score** — balance between precision and recall
-
-For an intrusion/anomaly detection system, **Recall for the attack class is particularly important**, because false negatives represent attacks that were not detected.
-
-### 6. Confusion Matrix and Error Analysis
-
-The project also examines misclassified test samples.
-
-The confusion matrix contains:
-
-- **True Negative (TN):** normal traffic correctly classified
-- **False Positive (FP):** normal traffic classified as attack
-- **False Negative (FN):** attack classified as normal
-- **True Positive (TP):** attack correctly classified
-
-False negatives receive particular attention because they correspond to missed attacks.
-
-The notebook extracts misclassified samples so that the model's weaknesses can be investigated instead of relying only on a single performance score.
-
-### 7. Feature Importance
-
-XGBoost's built-in feature importance is used to identify features that contribute strongly to the model.
-
-The current analysis identifies features such as:
-
-- `service_http`
-- `src_bytes`
-- `service_ecr_i`
-
-among the most important features.
-
-An important observation is that `dst_host_srv_serror_rate`, despite being the most correlated numeric feature in the exploratory analysis, does not necessarily rank among the most important XGBoost features.
-
-This illustrates the difference between **correlation** and **model-based feature importance**:
-
-- Correlation evaluates the relationship between one feature and the target.
-- Feature importance evaluates how useful a feature is within the trained model and alongside other features.
-
-A feature can therefore have a strong individual correlation while adding less information once other features are available.
-
-## Important Limitation: `difficulty_level`
-
-`difficulty_level` is metadata associated with NSL-KDD rather than a genuine network traffic measurement.
-
-Because this information would not normally be available for newly observed network traffic, including it in a production-style model can introduce **data leakage**.
-
-It also appears among the important features in the current XGBoost analysis.
-
-### Planned experiment
-
-The next step is to retrain the models **without `difficulty_level`** and compare the results.
-
-This will provide a more realistic estimate of how the models perform using actual traffic-related features.
 
 ## Setup
 
@@ -205,7 +86,7 @@ cd network-anomaly-detection
 
 ```bash
 python -m venv venv
-venv\\Scripts\\activate
+venv\Scripts\activate
 ```
 
 **macOS/Linux:**
@@ -218,38 +99,230 @@ source venv/bin/activate
 ### 3. Install dependencies
 
 ```bash
-pip install pandas numpy scikit-learn matplotlib xgboost jupyter
+pip install -r requirements.txt
 ```
 
-### 4. Launch Jupyter Notebook
+### 4. Add the dataset
+
+Download NSL-KDD and place `KDDTrain+.txt` and `KDDTest+.txt` in `NSLKDDdataset/`.
+
+### 5. Run the notebooks or the pipeline
 
 ```bash
 jupyter notebook
 ```
 
-Open `01_exploration.ipynb` and run the notebook cells in order.
+Open `01_exploration.ipynb` and run the cells in order, then `02_from_scratch.ipynb` and `03_detection_pipeline.ipynb`.
+
+## Methodology
+
+### 1. Data preparation
+
+The notebooks keep two DataFrames with different purposes:
+
+| | `df` | `df_clean` |
+|---|---|---|
+| Purpose | Exploration and visualization | Machine learning |
+| Original categorical columns | Kept | One-hot encoded |
+| `label` | Available for exploration | Removed from modeling data |
+| `difficulty_level` | Kept for EDA | Excluded from modeling features |
+
+The categorical features `protocol_type`, `service`, and `flag` are one-hot encoded because their categories have no natural numerical order.
+
+For modeling, `src/nslkdd.py` fits the encoder on the **training split only** (`Preprocessor`), so categorical levels and scaling statistics never leak from the test data. Unseen categories become an all-zero one-hot block instead of causing a column mismatch. For example, the service `http_2784` appears only in the 20% test split; encoding on the full dataset would create a training column that is always zero.
+
+The encoded split has **121 model features** after excluding `difficulty_level` (122 when encoding the full dataset, which also includes the test-only service level).
+
+### 2. Exploratory Data Analysis
+
+`01_exploration.ipynb` covers:
+
+- Dataset dimensions and structure
+- Missing-value and duplicate analysis (none found)
+- Class distribution
+- Correlation analysis
+- Feature distribution analysis (boxplot of `dst_host_srv_serror_rate` by class)
+
+The most correlated numeric feature with `attack_flag` was `dst_host_srv_serror_rate`. Correlation is an exploratory tool only; it does not guarantee that a feature is most useful inside a multivariate model.
+
+### 3. Train/Test Split
+
+- **80/20 stratified split** of KDDTrain+ for the notebooks' holdout evaluation
+- `random_state=42` for reproducibility
+
+The detection pipeline additionally carves a **15% stratified validation split** from the training data for early stopping and threshold tuning, keeping KDDTest+ untouched.
+
+### 4. Feature Scaling
+
+- `LogisticRegression` uses standardized features.
+- Tree models (Random Forest, XGBoost) are trained on **unscaled** data because trees are invariant to monotonic scaling; avoiding the unnecessary scaling step saves memory and compute.
+- In `Preprocessor`, only numeric columns are standardized and the encoded output is `float32`; one-hot columns are left untouched.
+
+### 5. Model Results on the Internal Holdout (KDDTrain+ 80/20)
+
+| Model | Source | Accuracy | Precision | Recall | F1 |
+|---|---|---:|---:|---:|---:|
+| Logistic Regression | `01_exploration.ipynb` | 0.9723 | 0.9767 | 0.9634 | 0.9700 |
+| Random Forest | `01_exploration.ipynb` | 0.9989 | 0.9995 | 0.9982 | 0.9988 |
+| XGBoost | `01_exploration.ipynb` | 0.9992 | 0.9992 | 0.9991 | 0.9992 |
+| Logistic Regression (from scratch) | `02_from_scratch.ipynb` | 0.9644 | 0.9707 | 0.9522 | 0.9613 |
+| Neural Network (from scratch) | `02_from_scratch.ipynb` | 0.9952 | 0.9951 | 0.9946 | 0.9949 |
+
+The neural network's holdout metrics at the F2-tuned threshold (0.161): precision 0.9868, recall 0.9978, F1 0.9922, FPR 0.0117, FNR 0.0022.
+
+These holdout numbers are high because the test split comes from the same distribution as training. The official KDDTest+ results below are a better estimate of real-world detection performance.
+
+### 6. Detection on the Official KDDTest+ Set
+
+Trained on KDDTrain+ with balanced class weights; threshold tuned for F2 on the internal validation split (never on KDDTest+).
+
+| Model | Threshold | Accuracy | Precision | Recall | F1 | F2 | ROC-AUC | FPR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Logistic Regression (from scratch) | 0.144 | 0.7812 | 0.9071 | 0.6859 | 0.7812 | 0.7211 | 0.8328 | 0.0928 |
+| Neural Network (from scratch) | 0.328 | 0.8172 | 0.9601 | 0.7083 | 0.8152 | 0.7475 | 0.9143 | 0.0389 |
+
+At the default 0.5 threshold the neural network gets accuracy 0.8112, precision 0.9645, recall 0.6938, F1 0.8071, FPR 0.0338. The validation-tuned threshold raises recall to 0.7083 with modestly higher FPR (0.0389).
+
+Why the gap versus the holdout? KDDTest+ contains 17 attack types unseen in training. The threshold trade-off and per-attack error breakdown in `03_detection_pipeline.ipynb` show where detection succeeds and fails.
+
+Threshold behavior on KDDTest+ for the neural network:
+
+| Threshold | Precision | Recall | F1 | F2 | FPR |
+|---:|---:|---:|---:|---:|---:|
+| 0.05 | 0.9226 | 0.7547 | 0.8302 | 0.7832 | 0.0837 |
+| 0.10 | 0.9396 | 0.7397 | 0.8277 | 0.7725 | 0.0628 |
+| 0.20 | 0.9490 | 0.7293 | 0.8248 | 0.7647 | 0.0518 |
+| 0.30 | 0.9534 | 0.7126 | 0.8156 | 0.7505 | 0.0460 |
+| 0.50 | 0.9645 | 0.6938 | 0.8071 | 0.7351 | 0.0338 |
+
+### 7. Confusion Matrix and Error Analysis
+
+For the neural network at the tuned threshold on KDDTest+:
+
+- **True Negative (TN):** 9,333
+- **False Positive (FP):** 378 (normal traffic flagged as attack)
+- **False Negative (FN):** 3,743 (attacks missed)
+- **True Positive (TP):** 9,090 (attacks detected)
+
+Detection rate for the most common attack labels (>= 50 test connections, lowest first):
+
+| Attack label | Test connections | Detection rate |
+|---|---:|---:|
+| `snmpguess` | 331 | 0.006 |
+| `mailbomb` | 293 | 0.007 |
+| `processtable` | 685 | 0.013 |
+| `snmpgetattack` | 178 | 0.017 |
+| `guess_passwd` | 1,231 | 0.119 |
+| `httptunnel` | 133 | 0.248 |
+| `warezmaster` | 944 | 0.385 |
+| `mscan` | 996 | 0.769 |
+| `satan` | 735 | 0.884 |
+| `neptune` | 4,657 | 1.000 |
+
+The biggest weakness is generalization to **novel attack families** that share few traffic features with the training attacks. This is why recall on KDDTest+ is ~0.71 despite ~0.995 on the internal holdout.
+
+### 8. Feature Importance
+
+XGBoost feature importance on the modeling features (which exclude `difficulty_level`) ranks:
+
+1. `service_ecr_i` — 0.384
+2. `service_http` — 0.176
+3. `src_bytes` — 0.172
+4. `hot` — 0.047
+5. `dst_host_same_srv_rate` — 0.018
+6. `count` — 0.018
+7. `logged_in` — 0.018
+8. `service_ftp_data` — 0.014
+
+An important observation is that `dst_host_srv_serror_rate`, despite being the most correlated individual feature with the target, is not among the top XGBoost features. Correlation evaluates one feature against the target; feature importance evaluates usefulness within the trained model alongside other features.
+
+## Important Limitation: `difficulty_level`
+
+`difficulty_level` is metadata associated with NSL-KDD rather than a genuine network traffic measurement. Including it in a production-style model would introduce **data leakage**, because it is not available for newly observed connections.
+
+The current modeling code excludes it (`src/nslkdd.feature_frame` and both modeling notebooks). It is retained only for exploratory correlation analysis in `01_exploration.ipynb`. An earlier prototype included it in the second notebook; that has been fixed.
+
+## Detection Pipeline
+
+`src/detection.py` packages preprocessing, model training, validation, threshold tuning, and scoring behind a `Detector` class and a CLI.
+
+### Train and save
+
+```bash
+python -m src.detection train \
+    --train NSLKDDdataset/KDDTrain+.txt \
+    --out artifacts/detector.pkl \
+    --class-weight balanced
+```
+
+Options include `--kind {nn,logistic}`, `--hidden`, `--epochs`, `--batch-size`, `--learning-rate`, `--l2`, `--beta` (threshold objective, default 2.0 = recall-first), `--max-fpr`, `--engineer` (log1p byte/count features and ratios), `--no-tune`, and `--seed`.
+
+### Score new traffic
+
+```bash
+python -m src.detection score \
+    --model artifacts/detector.pkl \
+    --data NSLKDDdataset/KDDTest+.txt \
+    --out artifacts/predictions.csv
+```
+
+The output CSV contains `label`, `attack_flag`, `attack_probability`, and `is_attack` for each connection. Use `--threshold` to override the tuned threshold.
+
+### Benchmark models on KDDTest+
+
+```bash
+python -m src.detection benchmark \
+    --train NSLKDDdataset/KDDTrain+.txt \
+    --test NSLKDDdataset/KDDTest+.txt \
+    --class-weight balanced
+```
+
+### Use the `Detector` from Python
+
+```python
+from src.detection import Detector
+from src.nslkdd import load_raw
+
+detector = Detector(kind="nn", class_weight="balanced").fit(load_raw("NSLKDDdataset/KDDTrain+.txt"))
+detector.save("artifacts/detector.pkl")
+
+detector = Detector.load("artifacts/detector.pkl")
+flagged = detector.detect(load_raw("NSLKDDdataset/KDDTest+.txt"))
+print(flagged["is_attack"].mean())
+```
+
+## Efficiency Improvements
+
+- **Single forward pass per gradient step:** the logistic loss is computed from the same predictions used for the gradient instead of recomputing `sigmoid(z)` in a separate cost function.
+- **Vectorized NumPy math:** stable sigmoid without overflow warnings, matrix products instead of loops, and chunked prediction to bound memory.
+- **Preprocessing fit on train only:** `Preprocessor` one-hot encodes with a fixed level list and scales numeric columns only, all in `float32`.
+- **Tree models avoid scaling:** Random Forest and XGBoost train directly on raw features.
+- **Better neural network training:** He initialization for ReLU, mini-batches, Adam, L2 regularization, early stopping with best-weight restoration, and optional balanced class weights. The old `randn * 0.01` initialization left ReLU units with almost no gradient.
+- **Reusable code instead of notebook-only code:** `src/` modules and CLI avoid re-running exploration cells to score traffic.
 
 ## Reproducibility
 
-The project uses:
+- `random_state=42` for stratified splits and model initialization
+- Documented preprocessing and threshold selection
+- `03_detection_pipeline.ipynb` evaluates on the official KDDTest+ file with thresholds chosen only from validation data
+- Synthetic unit tests run without the dataset
 
-- `random_state=42` for reproducible train/test splitting
-- An 80/20 stratified split
-- A documented preprocessing pipeline
-- Fixed model parameters for the current baseline experiments
+Run the tests:
 
-The raw dataset is not committed to GitHub because it is excluded by `.gitignore`.
+```bash
+python -m pytest -q
+# or
+python tests/test_pipeline.py
+```
 
 ## Future Work
 
-- Evaluate the models on the official `KDDTest+.txt` dataset
-- Retrain without `difficulty_level`
-- Tune XGBoost hyperparameters using cross-validation
-- Compare additional classification models
-- Analyze attack types individually instead of only using binary classification
-- Improve error analysis, especially for false negatives
+- Add Random Forest and XGBoost to the `Detector` benchmark on KDDTest+
+- Improve detection of unseen attack families (anomaly/one-class components, domain-specific features)
+- Calibrate thresholds against an explicit false-positive budget (`--max-fpr` is supported but not yet analyzed per attack type)
 - Add SHAP-based explanations for individual predictions
-- Separate exploration, preprocessing, modeling, and evaluation into dedicated notebooks as the project grows
+- Multi-class classification of attack types alongside binary detection
+- Evaluate on KDDTest-21 and under concept drift / online updates
 
 ## Author
 
